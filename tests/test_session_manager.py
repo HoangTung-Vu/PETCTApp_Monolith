@@ -346,10 +346,9 @@ def _world_of(img, ijk):
     return img.affine[:3, :3] @ np.asarray(ijk, float) + img.affine[:3, 3]
 
 
-def test_segmentation_on_pet_grid_is_resampled_and_saved_next_to_ct(sm, tmp_path):
+def test_segmentation_on_pet_grid_is_resampled_and_written_over_its_file(sm, tmp_path):
     ct, pet, ct_path, pet_path = _ct_pet_pair(tmp_path)
     seg_img, seg_path = _pet_grid_seg(tmp_path, pet)
-    source_bytes = seg_path.read_bytes()
     sm.create_session("d", "p", ct_path=ct_path)
     sm.update_current_session(tumor_seg_path=seg_path)
 
@@ -364,12 +363,13 @@ def test_segmentation_on_pet_grid_is_resampled_and_saved_next_to_ct(sm, tmp_path
     assert mask[tuple(inside)] == 1 and mask[tuple(outside)] == 0
     np.testing.assert_allclose(mask.sum() * 1.0, seg_img.get_fdata().sum() * 8.0, rtol=0.15)  # 2 mm → 1 mm voxels
 
-    saved = tmp_path / "pair_ct_Segmentation.nii.gz"
-    assert sm.repository.get_by_id(sm.current_session_id).tumor_seg_path == str(saved)
-    on_disk = nib.load(saved)
-    assert on_disk.shape == ct.shape
+    # The loaded file itself now holds the mask on the CT grid; no new file appears.
+    assert sm.repository.get_by_id(sm.current_session_id).tumor_seg_path == str(seg_path)
+    on_disk = nib.load(seg_path)
+    assert on_disk.shape == ct.shape and on_disk.get_data_dtype() == np.uint8
     np.testing.assert_allclose(on_disk.affine, nib.load(ct_path).affine, atol=1e-6)
-    assert seg_path.read_bytes() == source_bytes                       # source untouched
+    assert not (tmp_path / "pair_ct_Segmentation.nii.gz").exists()
+    assert not list(tmp_path.glob("*_resampled*"))
 
     sid = sm.current_session_id
     sm.close_session()
@@ -377,23 +377,17 @@ def test_segmentation_on_pet_grid_is_resampled_and_saved_next_to_ct(sm, tmp_path
     np.testing.assert_array_equal(sm.get_tumor_mask_data(), mask)
 
 
-def test_resampled_segmentation_overwrites_ct_segmentation_but_not_its_source(sm, tmp_path):
+def test_resampled_segmentation_leaves_other_segmentations_alone(sm, tmp_path):
     ct, pet, ct_path, pet_path = _ct_pet_pair(tmp_path)
-    target = tmp_path / "pair_ct_Segmentation.nii.gz"
-    nib.save(nib.Nifti1Image(np.zeros(ct.shape, np.uint8), ct.affine), target)   # earlier AI result
-    _, seg_path = _pet_grid_seg(tmp_path, pet)
+    ai = tmp_path / "pair_ct_Segmentation_nnUNet.nii.gz"
+    nib.save(nib.Nifti1Image(np.zeros(ct.shape, np.uint8), ct.affine), ai)   # earlier AI result
+    ai_bytes = ai.read_bytes()
+    _, seg_path = _pet_grid_seg(tmp_path, pet, name="pair_ct_Segmentation.nii.gz")
     sm.create_session("d", "p", ct_path=ct_path)
     sm.update_current_session(tumor_seg_path=seg_path)
-    assert np.asarray(nib.load(target).dataobj).any()                              # overwritten
-
-    # Loading a wrong-grid file that sits at the target path keeps the original.
-    _, same_name = _pet_grid_seg(tmp_path, pet, name="pair_ct_Segmentation.nii.gz")
-    original = same_name.read_bytes()
-    sm.update_current_session(tumor_seg_path=same_name)
-    written = tmp_path / "pair_ct_Segmentation_resampled.nii.gz"
-    assert same_name.read_bytes() == original
-    assert sm.repository.get_by_id(sm.current_session_id).tumor_seg_path == str(written)
-    assert nib.load(written).shape == ct.shape
+    assert ai.read_bytes() == ai_bytes
+    assert nib.load(seg_path).shape == ct.shape
+    assert sm.repository.get_by_id(sm.current_session_id).tumor_seg_path == str(seg_path)
 
 
 def test_segmentation_outside_the_image_is_rejected(sm, tmp_path):

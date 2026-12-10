@@ -170,7 +170,7 @@ class SessionManager:
         ``resample_mode`` ("ct" / "pet") puts CT and PET on one grid when their
         grids differ; without it a shape mismatch raises ``GridMismatchError``.
         A segmentation on another grid is resampled onto the image grid and
-        saved next to the CT (see ``_store_resampled_segmentation``).
+        written back over its own file (see ``_store_resampled_segmentation``).
         """
         # Auto-populate names from CT filename when both are blank
         if (not doctor_name or not patient_name) and ct_path:
@@ -597,20 +597,17 @@ class SessionManager:
         print(f"[SessionManager] Saved session {self.current_session_id} → {seg_path}")
 
     def _store_resampled_segmentation(self, source_path: str):
-        """Save a segmentation resampled at load time and make it the session's file.
+        """Save a segmentation resampled at load time over the file it was read from.
 
-        Written where the AI segmentation goes (``<CT>_Segmentation.nii.gz``
-        next to the CT, overwriting it), but never over the file it was read
-        from. The session then points to the new file, not the source.
+        The file on disk is rewritten on the image grid, so the next load needs
+        no resampling and other tools see it on the same grid. The session keeps
+        pointing to it. Only an AI run writes a separate file
+        (``model_segmentation_path``).
         """
-        session = self.repository.get_by_id(self.current_session_id)
-        target = self._default_seg_path(session)
-        if Path(source_path).resolve() == target.resolve():
-            target = target.with_name(f"{_stem_from_path(target)}_resampled.nii.gz")
-        target = self._write_tumor_mask(target)
+        target = self._write_tumor_mask(Path(source_path))
         self.repository.update(self.current_session_id, tumor_seg_path=str(target))
         self.tumor_dirty = False
-        print(f"[SessionManager] Resampled segmentation from {source_path} saved → {target}")
+        print(f"[SessionManager] Resampled segmentation written over {target}")
 
     def _default_seg_path(self, session, suffix: str = "Segmentation",
                           fallback: str = "tumor_seg") -> Path:
